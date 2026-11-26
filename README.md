@@ -16,10 +16,21 @@ Firmware for an ESP32-C3 and Adafruit BNO08x IMU. The firmware captures an avera
 
 Open this folder in PlatformIO, build the `esp32-c3-devkitm-1` environment, then upload the firmware. Open the Serial Monitor at 115200 baud.
 
-The monitor output is CSV with columns:
+The firmware appends CSV records to `/measurements.csv` in LittleFS and also prints each record to the Serial Monitor. The file has these columns:
 
 ```csv
 time_ms,status,angle_deg,axis_x,axis_y,axis_z,baseline_samples
 ```
 
 Keep the sensor still while the initial 40 samples are collected. Send `r` in the Serial Monitor to capture a new baseline. The reported rotation axis is expressed in the baseline sensor coordinate frame.
+
+## Download the CSV over Wi-Fi
+
+The ESP32 starts a password-protected Wi-Fi access point:
+
+- Network: `SkatingSensor`
+- Password: `SkateSensor123`
+- Download page: `http://192.168.4.1/`
+- Direct CSV download: `http://192.168.4.1/download`
+
+Connect a phone or computer to that Wi-Fi network, then open the download page. The file is appended across reboots and is not cleared after downloading. LittleFS has finite capacity, so download the file before the flash partition fills. If LittleFS cannot mount, the firmware formats it on mount failure; formatting erases any existing CSV data.

@@ -1,7 +1,11 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <Adafruit_BNO08x.h>
+#include <LittleFS.h>
+#include <WiFi.h>
+#include <WebServer.h>
 #include <math.h>
+#include <stdio.h>
 
 // Keep the existing hardware, report, and Serial Monitor settings.
 constexpr int SDA_PIN = 8;
@@ -11,9 +15,15 @@ constexpr uint32_t REPORT_INTERVAL_US = 50000;
 constexpr uint32_t SERIAL_BAUD = 115200;
 constexpr uint16_t BASELINE_SAMPLE_COUNT = 40;
 constexpr uint32_t SENSOR_RETRY_MS = 2000;
+constexpr char CSV_PATH[] = "/measurements.csv";
+constexpr char WIFI_AP_SSID[] = "SkatingSensor";
+constexpr char WIFI_AP_PASSWORD[] = "SkateSensor123";
+constexpr char CSV_HEADER[] =
+    "time_ms,status,angle_deg,axis_x,axis_y,axis_z,baseline_samples";
 
 Adafruit_BNO08x bno08x(-1);
 sh2_SensorValue_t sensorValue;
+WebServer server(80);
 
 struct Quaternion {
   float w;
@@ -28,6 +38,8 @@ Quaternion baselineReference = {1.0f, 0.0f, 0.0f, 0.0f};
 uint16_t baselineSamples = 0;
 bool baselineReady = false;
 bool sensorReady = false;
+bool littleFsReady = false;
+bool storageErrorReported = false;
 uint32_t lastSensorAttemptMs = 0;
 
 float dot(const Quaternion &a, const Quaternion &b) {
@@ -61,16 +73,110 @@ Quaternion multiply(const Quaternion &a, const Quaternion &b) {
       a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w};
 }
 
-void printStatus(const char *status, int samples = -1) {
-  Serial.print(millis());
-  Serial.print(',');
-  Serial.print(status);
-  Serial.print(",,,,,");
-  if (samples >= 0) {
-    Serial.println(samples);
-  } else {
-    Serial.println();
+void writeCsvLine(const char *line) {
+  Serial.println(line);
+
+  if (!littleFsReady) {
+    return;
   }
+
+  File file = LittleFS.open(CSV_PATH, FILE_APPEND);
+  if (!file) {
+    if (!storageErrorReported) {
+      Serial.printf("%lu,storage_open_error,,,,,\n",
+                    static_cast<unsigned long>(millis()));
+      storageErrorReported = true;
+    }
+    return;
+  }
+
+  const size_t written = file.println(line);
+  file.close();
+  if (written == 0 && !storageErrorReported) {
+    Serial.printf("%lu,storage_write_error,,,,,\n",
+                  static_cast<unsigned long>(millis()));
+    storageErrorReported = true;
+  }
+}
+
+void printStatus(const char *status, int samples = -1) {
+  char row[128];
+  if (samples >= 0) {
+    snprintf(row, sizeof(row), "%lu,%s,,,,,%d",
+             static_cast<unsigned long>(millis()), status, samples);
+  } else {
+    snprintf(row, sizeof(row), "%lu,%s,,,,,",
+             static_cast<unsigned long>(millis()), status);
+  }
+  writeCsvLine(row);
+}
+
+void initializeCsvStorage() {
+  // Format only if mounting fails (for example, on the first blank boot).
+  littleFsReady = LittleFS.begin(true);
+  if (!littleFsReady) {
+    Serial.println(CSV_HEADER);
+    printStatus("error_littlefs_mount");
+    return;
+  }
+
+  const bool needsHeader = !LittleFS.exists(CSV_PATH);
+  File file = LittleFS.open(CSV_PATH, FILE_APPEND);
+  if (!file) {
+    Serial.println(CSV_HEADER);
+    printStatus("error_csv_open");
+    littleFsReady = false;
+    return;
+  }
+
+  if (needsHeader || file.size() == 0) {
+    file.println(CSV_HEADER);
+  }
+  file.close();
+
+  // Put the header on Serial Monitor too, once per boot.
+  Serial.println(CSV_HEADER);
+  printStatus("storage_ready");
+}
+
+void handleRoot() {
+  server.send(200, "text/html; charset=utf-8",
+              "<!doctype html><html><head><meta name='viewport' "
+              "content='width=device-width,initial-scale=1'></head><body>"
+              "<h1>Speed Skating Sensor</h1>"
+              "<p><a href='/download'>Download measurements.csv</a></p>"
+              "</body></html>");
+}
+
+void handleCsvDownload() {
+  if (!littleFsReady || !LittleFS.exists(CSV_PATH)) {
+    server.send(503, "text/plain", "CSV storage is not available.");
+    return;
+  }
+
+  File file = LittleFS.open(CSV_PATH, FILE_READ);
+  if (!file) {
+    server.send(500, "text/plain", "Could not open CSV file.");
+    return;
+  }
+
+  server.sendHeader("Content-Disposition",
+                    "attachment; filename=\"measurements.csv\"");
+  server.streamFile(file, "text/csv; charset=utf-8");
+  file.close();
+}
+
+void initializeWifiDownload() {
+  WiFi.mode(WIFI_AP);
+  if (!WiFi.softAP(WIFI_AP_SSID, WIFI_AP_PASSWORD)) {
+    printStatus("error_wifi_ap");
+    return;
+  }
+
+  server.on("/", HTTP_GET, handleRoot);
+  server.on("/download", HTTP_GET, handleCsvDownload);
+  server.begin();
+  printStatus("wifi_ap_ready_192_168_4_1");
 }
 
 bool readQuaternion(Quaternion &q) {
@@ -109,6 +215,7 @@ void addBaselineSample(Quaternion q) {
   baselineSum.y += q.y;
   baselineSum.z += q.z;
   ++baselineSamples;
+  printStatus("baseline_collecting", baselineSamples);
 
   if (baselineSamples >= BASELINE_SAMPLE_COUNT) {
     baseline = baselineSum;
@@ -155,16 +262,11 @@ void printRelativeRotation(const Quaternion &current) {
     axisZ = relative.z / vectorNorm;
   }
 
-  Serial.print(millis());
-  Serial.print(",ok,");
-  Serial.print(angleDegrees, 2);
-  Serial.print(',');
-  Serial.print(axisX, 4);
-  Serial.print(',');
-  Serial.print(axisY, 4);
-  Serial.print(',');
-  Serial.print(axisZ, 4);
-  Serial.println(',');
+  char row[128];
+  snprintf(row, sizeof(row), "%lu,ok,%.2f,%.4f,%.4f,%.4f,",
+           static_cast<unsigned long>(millis()), angleDegrees,
+           axisX, axisY, axisZ);
+  writeCsvLine(row);
 }
 
 bool connectSensor() {
@@ -190,13 +292,17 @@ bool connectSensor() {
 void setup() {
   Serial.begin(SERIAL_BAUD);
   delay(1000);
-  Serial.println("time_ms,status,angle_deg,axis_x,axis_y,axis_z,baseline_samples");
+
+  initializeCsvStorage();
+  initializeWifiDownload();
 
   Wire.begin(SDA_PIN, SCL_PIN);
   connectSensor();
 }
 
 void loop() {
+  server.handleClient();
+
   while (Serial.available() > 0) {
     const char command = static_cast<char>(Serial.read());
     if (command == 'r' || command == 'R') {
