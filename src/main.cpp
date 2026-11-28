@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#include <esp_wifi.h>
 
 // Keep the existing hardware, report, and Serial Monitor settings.
 constexpr int SDA_PIN = 8;
@@ -18,6 +19,8 @@ constexpr uint32_t SERIAL_BAUD = 115200;
 constexpr uint16_t BASELINE_SAMPLE_COUNT = 40;
 constexpr uint32_t SENSOR_RETRY_MS = 2000;
 constexpr uint32_t WIFI_STATUS_INTERVAL_MS = 5000;
+constexpr uint32_t WIFI_CLIENT_POLL_INTERVAL_MS = 1000;
+constexpr uint8_t WIFI_AP_CHANNEL = 6;
 constexpr size_t CSV_FREE_SPACE_RESERVE_BYTES = 8192;
 constexpr uint32_t CSV_CLEAR_CONFIRM_WINDOW_MS = 10000;
 constexpr char CSV_PATH[] = "/measurements.csv";
@@ -53,9 +56,16 @@ bool storageErrorReported = false;
 bool csvWriteDisabled = false;
 bool csvDownloadInProgress = false;
 bool csvClearArmed = false;
-bool wifiServiceReady = false;
+bool wifiApReady = false;
+bool httpServerStarted = false;
+bool webServerTaskCreated = false;
+bool wifiPowerSaveDisabled = false;
+bool wifiClientCountReady = false;
+uint8_t previousWifiClientCount = 0;
 uint32_t lastSensorAttemptMs = 0;
 uint32_t lastWifiStatusMs = 0;
+uint32_t lastWifiClientPollMs = 0;
+uint32_t lastWifiProbeLogMs = 0;
 uint32_t csvClearArmedAtMs = 0;
 SemaphoreHandle_t filesystemMutex = nullptr;
 
@@ -339,23 +349,127 @@ void webServerTask(void *parameter) {
   }
 }
 
+const char *wifiModeName(wifi_mode_t mode) {
+  switch (mode) {
+    case WIFI_MODE_NULL: return "off";
+    case WIFI_MODE_STA: return "station";
+    case WIFI_MODE_AP: return "access_point";
+    case WIFI_MODE_APSTA: return "station+access_point";
+    default: return "unknown";
+  }
+}
+
+void printWifiDiagnostics(const char *event) {
+  const wifi_mode_t mode = WiFi.getMode();
+  const String ssid = wifiApReady ? WiFi.softAPSSID() : String("unavailable");
+  const String ip = wifiApReady ? WiFi.softAPIP().toString()
+                                : String("unavailable");
+  const int32_t actualChannel = wifiApReady ? WiFi.channel() : 0;
+  const uint8_t clients = wifiApReady ? WiFi.softAPgetStationNum() : 0;
+  char channelText[12];
+  if (actualChannel > 0) {
+    snprintf(channelText, sizeof(channelText), "%ld",
+             static_cast<long>(actualChannel));
+  } else {
+    snprintf(channelText, sizeof(channelText), "unknown");
+  }
+
+  Serial.printf(
+      "Wi-Fi event=%s ap=%s http=%s task=%s power_save=%s "
+      "ssid=%s mode=%s ip=%s channel=%s",
+      event, wifiApReady ? "started" : "stopped",
+      httpServerStarted ? "begin_called" : "not_started",
+      webServerTaskCreated ? "created" : "not_created",
+      wifiPowerSaveDisabled ? "disabled" : "enabled_or_unknown",
+      ssid.c_str(), wifiModeName(mode), ip.c_str(), channelText);
+  if (wifiApReady) {
+    Serial.printf(" clients=%u\n", static_cast<unsigned>(clients));
+  } else {
+    Serial.println(" clients=unavailable");
+  }
+
+  printStatus(event);
+}
+
+void handleWifiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
+  switch (event) {
+    case ARDUINO_EVENT_WIFI_AP_PROBEREQRECVED:
+      if (millis() - lastWifiProbeLogMs >= 2000) {
+        Serial.printf("Wi-Fi probe detected, RSSI=%d dBm\n",
+                      info.wifi_ap_probereqrecved.rssi);
+        lastWifiProbeLogMs = millis();
+      }
+      break;
+
+    case ARDUINO_EVENT_WIFI_AP_STACONNECTED:
+      Serial.printf("Wi-Fi station associated, AID=%u\n",
+                    static_cast<unsigned>(info.wifi_ap_staconnected.aid));
+      break;
+
+    case ARDUINO_EVENT_WIFI_AP_STADISCONNECTED:
+      Serial.printf("Wi-Fi station disconnected, AID=%u, reason=%u\n",
+                    static_cast<unsigned>(info.wifi_ap_stadisconnected.aid),
+                    static_cast<unsigned>(info.wifi_ap_stadisconnected.reason));
+      break;
+
+    case ARDUINO_EVENT_WIFI_AP_STAIPASSIGNED:
+      Serial.println("Wi-Fi DHCP assigned an address to a station");
+      break;
+
+    default:
+      break;
+  }
+}
+
 void initializeWifiDownload() {
-  WiFi.mode(WIFI_AP);
-  if (!WiFi.softAP(WIFI_AP_SSID, WIFI_AP_PASSWORD)) {
-    printStatus("error_wifi_ap");
+  lastWifiStatusMs = millis();
+
+  if (!WiFi.mode(WIFI_AP)) {
+    printWifiDiagnostics("error_wifi_mode");
+    return;
+  }
+  WiFi.onEvent(handleWifiEvent);
+
+  if (esp_wifi_set_ps(WIFI_PS_NONE) == ESP_OK) {
+    wifiPowerSaveDisabled = true;
+  } else {
+    printWifiDiagnostics("error_wifi_power_save");
+  }
+
+  const IPAddress apIp(192, 168, 4, 1);
+  const IPAddress apGateway(192, 168, 4, 1);
+  const IPAddress apSubnet(255, 255, 255, 0);
+  if (!WiFi.softAPConfig(apIp, apGateway, apSubnet)) {
+    printWifiDiagnostics("error_wifi_config");
+    return;
+  }
+
+  if (!WiFi.softAP(WIFI_AP_SSID, WIFI_AP_PASSWORD, WIFI_AP_CHANNEL)) {
+    printWifiDiagnostics("error_wifi_ap");
+    return;
+  }
+  wifiApReady = true;
+  previousWifiClientCount = WiFi.softAPgetStationNum();
+  wifiClientCountReady = true;
+  lastWifiClientPollMs = millis();
+
+  const IPAddress ip = WiFi.softAPIP();
+  if (ip[0] == 0 && ip[1] == 0 && ip[2] == 0 && ip[3] == 0) {
+    printWifiDiagnostics("error_wifi_ip");
     return;
   }
 
   server.on("/", HTTP_GET, handleRoot);
   server.on("/download", HTTP_GET, handleCsvDownload);
   server.begin();
+  httpServerStarted = true;
   if (xTaskCreate(webServerTask, "webServer", 6144, nullptr, 1, nullptr) != pdPASS) {
-    printStatus("error_web_task");
+    printWifiDiagnostics("error_wifi_web_task");
     return;
   }
-  wifiServiceReady = true;
-  lastWifiStatusMs = millis();
-  printStatus("wifi_ap_ready_192_168_4_1");
+  webServerTaskCreated = true;
+
+  printWifiDiagnostics("ready");
 }
 
 bool readQuaternion(Quaternion &q) {
@@ -550,9 +664,28 @@ void setup() {
 }
 
 void loop() {
+  if (wifiApReady &&
+      millis() - lastWifiClientPollMs >= WIFI_CLIENT_POLL_INTERVAL_MS) {
+    const uint8_t currentClientCount = WiFi.softAPgetStationNum();
+    if (!wifiClientCountReady || currentClientCount != previousWifiClientCount) {
+      char clientEvent[48];
+      if (wifiClientCountReady) {
+        snprintf(clientEvent, sizeof(clientEvent), "clients_%u_to_%u",
+                 static_cast<unsigned>(previousWifiClientCount),
+                 static_cast<unsigned>(currentClientCount));
+      } else {
+        snprintf(clientEvent, sizeof(clientEvent), "clients_initial_%u",
+                 static_cast<unsigned>(currentClientCount));
+      }
+      printWifiDiagnostics(clientEvent);
+      previousWifiClientCount = currentClientCount;
+      wifiClientCountReady = true;
+    }
+    lastWifiClientPollMs = millis();
+  }
+
   if (millis() - lastWifiStatusMs >= WIFI_STATUS_INTERVAL_MS) {
-    printStatus(wifiServiceReady ? "wifi_ap_ready_192_168_4_1"
-                                 : "wifi_unavailable");
+    printWifiDiagnostics("periodic_status");
     lastWifiStatusMs = millis();
   }
 

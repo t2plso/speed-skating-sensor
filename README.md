@@ -30,7 +30,8 @@ The ESP32 starts a password-protected Wi-Fi access point:
 
 - Network: `SkatingSensor`
 - Password: `SkateSensor123`
+- Band: 2.4 GHz; configured channel: 6
 - Download page: `http://192.168.4.1/`
 - Direct CSV download: `http://192.168.4.1/download`
 
-Connect a phone or computer to that Wi-Fi network, then open the download page. The file is appended across reboots and is not cleared after downloading. LittleFS has finite capacity, so download the file before the flash partition fills. If LittleFS cannot mount, the firmware reports an error and leaves the filesystem untouched; it never formats automatically.
+The Serial Monitor prints the actual access point SSID, Wi-Fi mode, IP address, channel, client count, and separate AP, HTTP server, and task states. It also reports client count changes, probe requests, station association/disconnection events, disconnection reasons, and DHCP assignment. Connect a phone or computer to that Wi-Fi network, then open the download page at the reported IP. The file is appended across reboots and is not cleared after downloading. LittleFS has finite capacity, so download the file before the flash partition fills. If LittleFS cannot mount, the firmware reports an error and leaves the filesystem untouched; it never formats automatically.
