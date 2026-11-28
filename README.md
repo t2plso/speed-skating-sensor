@@ -22,7 +22,7 @@ The firmware appends CSV records to `/measurements.csv` in LittleFS and also pri
 time_ms,status,angle_deg,axis_x,axis_y,axis_z,baseline_samples
 ```
 
-Keep the sensor still while the initial 40 samples are collected. Send `r` in the Serial Monitor to capture a new baseline. The reported rotation axis is expressed in the baseline sensor coordinate frame.
+Keep the sensor still while the initial 40 samples are collected. After calibration, measurements start paused. In the Serial Monitor, send `s` to start and `p` to pause measurement rows. Send `r` to capture a new baseline; after recalibration, send `s` to resume. The reported rotation axis is expressed in the baseline sensor coordinate frame.
 
 ## Download the CSV over Wi-Fi
 
@@ -33,4 +33,4 @@ The ESP32 starts a password-protected Wi-Fi access point:
 - Download page: `http://192.168.4.1/`
 - Direct CSV download: `http://192.168.4.1/download`
 
-Connect a phone or computer to that Wi-Fi network, then open the download page. The file is appended across reboots and is not cleared after downloading. LittleFS has finite capacity, so download the file before the flash partition fills. If LittleFS cannot mount, the firmware formats it on mount failure; formatting erases any existing CSV data.
+Connect a phone or computer to that Wi-Fi network, then open the download page. The file is appended across reboots and is not cleared after downloading. LittleFS has finite capacity, so download the file before the flash partition fills. If LittleFS cannot mount, the firmware reports an error and leaves the filesystem untouched; it never formats automatically.
