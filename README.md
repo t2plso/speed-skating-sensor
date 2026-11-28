@@ -2,6 +2,14 @@
 
 Firmware for an ESP32-C3 and Adafruit BNO08x IMU. The firmware captures an averaged baseline orientation, then reports the relative rotation as angle and axis using quaternions.
 
+## Firmware modules
+
+- `SensorManager` owns the BNO08x connection, report polling, and sensor retries.
+- `MeasurementManager` owns baseline capture and the existing quaternion measurements.
+- `CsvStorage` owns LittleFS, CSV rows, clear confirmation, and the locked download stream.
+- `WebServerManager` owns the Wi-Fi access point, HTTP routes, and Wi-Fi diagnostics.
+- `main.cpp` initializes the modules, routes Serial commands, and coordinates the main loop.
+
 ## Hardware and settings
 
 - Board: ESP32-C3 DevKitM-1
@@ -16,7 +24,7 @@ Firmware for an ESP32-C3 and Adafruit BNO08x IMU. The firmware captures an avera
 
 Open this folder in PlatformIO, build the `esp32-c3-devkitm-1` environment, then upload the firmware. Open the Serial Monitor at 115200 baud.
 
-The firmware appends CSV records to `/measurements.csv` in LittleFS and also prints each record to the Serial Monitor. The file has these columns:
+The firmware prints records to the Serial Monitor. Calibration and system status rows are kept in the legacy `/measurements.csv` file. Each web or Serial `s`→`p` recording session gets its own `/measurement_XXXXXX.csv` file in LittleFS, with the same columns:
 
 ```csv
 time_ms,status,angle_deg,axis_x,axis_y,axis_z,baseline_samples
@@ -35,3 +43,5 @@ The ESP32 starts a password-protected Wi-Fi access point:
 - Direct CSV download: `http://192.168.4.1/download`
 
 The Serial Monitor prints the actual access point SSID, Wi-Fi mode, IP address, channel, client count, and separate AP, HTTP server, and task states. It also reports client count changes, probe requests, station association/disconnection events, disconnection reasons, and DHCP assignment. Connect a phone or computer to that Wi-Fi network, then open the download page at the reported IP. The file is appended across reboots and is not cleared after downloading. LittleFS has finite capacity, so download the file before the flash partition fills. If LittleFS cannot mount, the firmware reports an error and leaves the filesystem untouched; it never formats automatically.
+
+The web page shows the sensor mode, the last command, whether calibration or recording is still in progress, and the active session filename. It provides start, pause, latest CSV download, and a separate recalibration (`R`) command. Web control requests enter a FreeRTOS queue and are applied by the main loop. The file list lets you download each recording session or delete a completed session; the active recording and legacy status file cannot be deleted. The Serial `c` confirmation still clears only `/measurements.csv`.
