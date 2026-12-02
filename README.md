@@ -24,13 +24,25 @@ Firmware for an ESP32-C3 and Adafruit BNO08x IMU. The firmware captures an avera
 
 Open this folder in PlatformIO, build the `esp32-c3-devkitm-1` environment, then upload the firmware. Open the Serial Monitor at 115200 baud.
 
-The firmware prints records to the Serial Monitor. Calibration and system status rows are kept in the legacy `/measurements.csv` file. Each web or Serial `s`→`p` recording session gets its own `/measurement_XXXXXX.csv` file in LittleFS, with the same columns:
+The firmware prints records to the Serial Monitor. Calibration and system status rows are kept in the legacy `/measurements.csv` file. Each web or Serial `s`→`p` recording session gets its own `/measurement_XXXXXX.csv` file in LittleFS. Measurement rows use this schema:
 
 ```csv
-time_ms,status,angle_deg,axis_x,axis_y,axis_z,baseline_samples
+time_ms,status,angle_deg,axis_x,axis_y,axis_z,baseline_samples,q_w,q_x,q_y,q_z,delta_angle_deg,delta_axis_x,delta_axis_y,delta_axis_z
 ```
 
-Keep the sensor still while the initial 40 samples are collected. After calibration, measurements start paused. In the Serial Monitor, send `s` to start and `p` to pause measurement rows. Send `r` to capture a new baseline; after recalibration, send `s` to resume. The reported rotation axis is expressed in the baseline sensor coordinate frame.
+Keep the left sensor still while the initial 40 samples are collected. After calibration, measurements start paused. In the Serial Monitor, send `s` to start and `p` to pause measurement rows. Send `r` to capture a new baseline; after recalibration, send `s` to resume.
+
+## Left sensor coordinate system
+
+All quaternion vector components and rotation axes in CSV measurement rows are expressed in the left-skate coordinate system. The mapping from BNO08x sensor coordinates is `(skate X, skate Y, skate Z) = (sensor Y, sensor Z, sensor X)`, with positive signs preserved. The quaternion scalar `q_w` and angle magnitudes are unchanged; `q_x`, `q_y`, `q_z`, `axis_*`, and `delta_axis_*` use the mapped axes. Angles are nonnegative magnitudes, and the signed axis components indicate direction.
+
+| Left-skate direction | Mapped component | Opposite direction |
+| --- | --- | --- |
+| Outside edge | `X+` | Inside edge `X−` |
+| Heel lift | `Y+` | Toe lift / heel lowering `Y−` |
+| Toe inward | `Z+` | Toe outward `Z−` |
+
+The same coordinate conversion is applied to the baseline-relative rotation quaternion, the absolute orientation quaternion written to `q_*`, and the incremental rotation axis. The raw sensor quaternion remains in sensor coordinates internally for baseline and delta calculations.
 
 ## Download the CSV over Wi-Fi
 

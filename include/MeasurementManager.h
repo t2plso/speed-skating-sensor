@@ -23,8 +23,7 @@ class MeasurementManager {
  private:
   void addBaselineSample(Quaternion sample);
   void printRelativeRotation(const Quaternion &current);
-  static void sensorToSkateAxes(float sensorX, float sensorY, float sensorZ,
-                                float &skateX, float &skateY, float &skateZ);
+  static Quaternion sensorToLeftSkateQuaternion(const Quaternion &sensorQ);
 
   static constexpr uint16_t kBaselineSampleCount = 40;
 

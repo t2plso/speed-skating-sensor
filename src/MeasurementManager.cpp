@@ -5,12 +5,10 @@
 
 constexpr uint16_t MeasurementManager::kBaselineSampleCount;
 
-void MeasurementManager::sensorToSkateAxes(
-    float sensorX, float sensorY, float sensorZ,
-    float &skateX, float &skateY, float &skateZ) {
-  skateX = sensorY;
-  skateY = sensorZ;
-  skateZ = sensorX;
+Quaternion MeasurementManager::sensorToLeftSkateQuaternion(
+    const Quaternion &sensorQ) {
+  // Apply the same proper cyclic basis rotation to the quaternion vector part.
+  return {sensorQ.w, sensorQ.y, sensorQ.z, sensorQ.x};
 }
 
 const char *MeasurementManager::modeName() const {
@@ -132,22 +130,25 @@ void MeasurementManager::printRelativeRotation(const Quaternion &current) {
     relative.y = -relative.y;
     relative.z = -relative.z;
   }
+  const Quaternion leftSkateRelative =
+      sensorToLeftSkateQuaternion(relative);
+
+  const Quaternion leftSkateCurrent =
+      sensorToLeftSkateQuaternion(adjustedCurrent);
 
   const float relativeVectorNorm =
-      sqrtf(relative.x * relative.x + relative.y * relative.y +
-            relative.z * relative.z);
+      sqrtf(leftSkateRelative.x * leftSkateRelative.x +
+            leftSkateRelative.y * leftSkateRelative.y +
+            leftSkateRelative.z * leftSkateRelative.z);
   const float angleDegrees =
-      2.0f * atan2f(relativeVectorNorm, relative.w) * (180.0f / PI);
+      2.0f * atan2f(relativeVectorNorm, leftSkateRelative.w) * (180.0f / PI);
 
   float axisX = 0.0f, axisY = 0.0f, axisZ = 0.0f;
   if (relativeVectorNorm > 1.0e-6f) {
-    axisX = relative.x / relativeVectorNorm;
-    axisY = relative.y / relativeVectorNorm;
-    axisZ = relative.z / relativeVectorNorm;
+    axisX = leftSkateRelative.x / relativeVectorNorm;
+    axisY = leftSkateRelative.y / relativeVectorNorm;
+    axisZ = leftSkateRelative.z / relativeVectorNorm;
   }
-  float skateAxisX, skateAxisY, skateAxisZ;
-  sensorToSkateAxes(axisX, axisY, axisZ,
-                    skateAxisX, skateAxisY, skateAxisZ);
 
   // Incremental rotation: qDelta = conjugate(qPrevious) * qCurrent.
   bool deltaReady = false;
@@ -165,19 +166,23 @@ void MeasurementManager::printRelativeRotation(const Quaternion &current) {
         delta.z = -delta.z;
       }
 
+      const Quaternion leftSkateDelta = sensorToLeftSkateQuaternion(delta);
+
       const float deltaVectorNorm =
-          sqrtf(delta.x * delta.x + delta.y * delta.y +
-                delta.z * delta.z);
+          sqrtf(leftSkateDelta.x * leftSkateDelta.x +
+                leftSkateDelta.y * leftSkateDelta.y +
+                leftSkateDelta.z * leftSkateDelta.z);
       deltaAngleDegrees =
-          2.0f * atan2f(deltaVectorNorm, delta.w) * (180.0f / PI);
+          2.0f * atan2f(deltaVectorNorm, leftSkateDelta.w) * (180.0f / PI);
 
       if (deltaVectorNorm > 1.0e-6f) {
-        deltaAxisX = delta.x / deltaVectorNorm;
-        deltaAxisY = delta.y / deltaVectorNorm;
-        deltaAxisZ = delta.z / deltaVectorNorm;
+        deltaAxisX = leftSkateDelta.x / deltaVectorNorm;
+        deltaAxisY = leftSkateDelta.y / deltaVectorNorm;
+        deltaAxisZ = leftSkateDelta.z / deltaVectorNorm;
       }
-      sensorToSkateAxes(deltaAxisX, deltaAxisY, deltaAxisZ,
-                        skateDeltaAxisX, skateDeltaAxisY, skateDeltaAxisZ);
+      skateDeltaAxisX = deltaAxisX;
+      skateDeltaAxisY = deltaAxisY;
+      skateDeltaAxisZ = deltaAxisZ;
       deltaReady = true;
     }
   }
@@ -188,18 +193,18 @@ void MeasurementManager::printRelativeRotation(const Quaternion &current) {
              "%lu,ok,%.2f,%.4f,%.4f,%.4f,,"
              "%.6f,%.6f,%.6f,%.6f,%.4f,%.4f,%.4f,%.4f",
              static_cast<unsigned long>(millis()), angleDegrees,
-             skateAxisX, skateAxisY, skateAxisZ,
-             adjustedCurrent.w, adjustedCurrent.x,
-             adjustedCurrent.y, adjustedCurrent.z,
+             axisX, axisY, axisZ,
+             leftSkateCurrent.w, leftSkateCurrent.x,
+             leftSkateCurrent.y, leftSkateCurrent.z,
              deltaAngleDegrees, skateDeltaAxisX, skateDeltaAxisY, skateDeltaAxisZ);
   } else {
     snprintf(row, sizeof(row),
              "%lu,ok,%.2f,%.4f,%.4f,%.4f,,"
              "%.6f,%.6f,%.6f,%.6f,,,,",
              static_cast<unsigned long>(millis()), angleDegrees,
-             skateAxisX, skateAxisY, skateAxisZ,
-             adjustedCurrent.w, adjustedCurrent.x,
-             adjustedCurrent.y, adjustedCurrent.z);
+             axisX, axisY, axisZ,
+             leftSkateCurrent.w, leftSkateCurrent.x,
+             leftSkateCurrent.y, leftSkateCurrent.z);
   }
   storage_.writeLine(row);
 
